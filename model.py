@@ -3,7 +3,7 @@
 Context mixing with a match model.
 
   * Context models. Model k predicts the next bit from the last k bytes
-    (k = 0, 1, 2, 3, 4, 6) plus the bits already seen of the current byte.
+    (k = 1, 2, 3, 4) plus the bits already seen of the current byte.
     Each context has an adaptive counter: a probability that moves toward the
     bits it sees, fast at first (step ~ 1/(n + 1.5) after n bits) and slower
     later, but never slower than 1/(limit + 1.5).
@@ -60,7 +60,7 @@ MATCH_LEN_CTX = 31                 # length buckets for the match counter
 
 HASH_MASK = (1 << HASH_BITS) - 1
 C0_MUL = (0x9E3779B1 & HASH_MASK) | 1   # odd: distinct c0 -> distinct slots in a context
-N_IN = 8                                # 6 context models + match + bias
+N_IN = 6                                # 4 context models + match + bias
 
 
 def _hash(ctx_int, order):
@@ -86,13 +86,11 @@ def code(coder, n, data=None):
     mmask = (1 << (8 * MATCH_MIN)) - 1
 
     # counters: probability tables and observation counts, one pair per model
-    P0, N0 = [32768] * 256, [0] * 256              # order 0: index c0
     P1, N1 = [32768] * 65536, [0] * 65536          # order 1: (prev byte, c0)
     S = 1 << HASH_BITS
-    P2, N2 = [32768] * S, [0] * S                  # orders 2, 3, 4, 6: hashed
+    P2, N2 = [32768] * S, [0] * S                  # orders 2, 3, 4: hashed
     P3, N3 = [32768] * S, [0] * S
     P4, N4 = [32768] * S, [0] * S
-    P6, N6 = [32768] * S, [0] * S
     # match model: last position of each MATCH_MIN-byte context, and a counter
     # per (length bucket, predicted bit)
     MT = [0] * S
@@ -102,7 +100,7 @@ def code(coder, n, data=None):
 
     buf = bytearray()                              # all bytes so far (the output, when decoding)
     hist = 0                                       # last 8 bytes, packed
-    b1 = h2 = h3 = h4 = h6 = 0                     # per-byte context bases
+    b1 = h2 = h3 = h4 = 0                          # per-byte context bases
     mlen = 0                                       # current match length (0 = no match)
     mptr = 0                                       # position of the predicted byte in buf
     mbyte = 0                                      # the predicted byte
@@ -117,13 +115,10 @@ def code(coder, n, data=None):
             i2 = (h2 + hc) & M
             i3 = (h3 + hc) & M
             i4 = (h4 + hc) & M
-            i6 = (h6 + hc) & M
-            s0 = ST[P0[c0]]
             s1 = ST[P1[i1]]
             s2 = ST[P2[i2]]
             s3 = ST[P3[i3]]
             s4 = ST[P4[i4]]
-            s6 = ST[P6[i6]]
             if mlen:
                 ebit = (mbyte >> shift) & 1        # the bit the match predicts
                 im = ((mlen if mlen < MATCH_LEN_CTX else MATCH_LEN_CTX) << 1) | ebit
@@ -132,8 +127,8 @@ def code(coder, n, data=None):
                 im = 0
                 w = W[c0]
             sm = ST[PM[im]]
-            dot = (w[0] * s0 + w[1] * s1 + w[2] * s2 + w[3] * s3 + w[4] * s4
-                   + w[5] * s6 + w[6] * sm + (w[7] << 8)) >> 16
+            dot = (w[0] * s1 + w[1] * s2 + w[2] * s3 + w[3] * s4 + w[4] * sm
+                   + (w[5] << 8)) >> 16
             if dot > 2047:
                 dot = 2047
             elif dot < -2047:
@@ -145,19 +140,15 @@ def code(coder, n, data=None):
 
             # ---- train the mixer: gradient step on the coding cost
             err = (((bit << 16) - p) * lr) >> 4
-            w[0] += (s0 * err) >> msh
-            w[1] += (s1 * err) >> msh
-            w[2] += (s2 * err) >> msh
-            w[3] += (s3 * err) >> msh
-            w[4] += (s4 * err) >> msh
-            w[5] += (s6 * err) >> msh
-            w[6] += (sm * err) >> msh
-            w[7] += (err << 8) >> msh
+            w[0] += (s1 * err) >> msh
+            w[1] += (s2 * err) >> msh
+            w[2] += (s3 * err) >> msh
+            w[3] += (s4 * err) >> msh
+            w[4] += (sm * err) >> msh
+            w[5] += (err << 8) >> msh
 
             # ---- update each counter toward the bit
             t = 65535 if bit else 0
-            c = N0[c0]; P0[c0] += ((t - P0[c0]) * RT[c]) >> 16
-            if c < lim_lo: N0[c0] = c + 1
             c = N1[i1]; P1[i1] += ((t - P1[i1]) * RT[c]) >> 16
             if c < lim_lo: N1[i1] = c + 1
             c = N2[i2]; P2[i2] += ((t - P2[i2]) * RT[c]) >> 16
@@ -166,8 +157,6 @@ def code(coder, n, data=None):
             if c < lim_hi: N3[i3] = c + 1
             c = N4[i4]; P4[i4] += ((t - P4[i4]) * RT[c]) >> 16
             if c < lim_hi: N4[i4] = c + 1
-            c = N6[i6]; P6[i6] += ((t - P6[i6]) * RT[c]) >> 16
-            if c < lim_hi: N6[i6] = c + 1
             if mlen:
                 c = NM[im]; PM[im] += ((t - PM[im]) * RT[c]) >> 16
                 if c < lim_lo: NM[im] = c + 1
@@ -184,7 +173,6 @@ def code(coder, n, data=None):
         h2 = _hash(hist & 0xFFFF, 2)
         h3 = _hash(hist & 0xFFFFFF, 3)
         h4 = _hash(hist & 0xFFFFFFFF, 4)
-        h6 = _hash(hist & 0xFFFFFFFFFFFF, 6)
 
         # ---- match model: extend the match, or look for a new one
         cur = pos + 1                              # length of buf = index of the next byte
