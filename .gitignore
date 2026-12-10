@@ -1,0 +1,5 @@
+dev/corpus/
+__pycache__/
+*.pyc
+project.zip
+samples/
