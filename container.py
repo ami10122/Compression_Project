@@ -7,7 +7,6 @@ The encoder tries mode 1 and falls back to mode 0 when that is not shorter,
 so no input grows by more than one byte. Input length is at most 2^20,
 which fits in 3 bytes (21 bits needed).
 """
-from arith import ArithDecoder, ArithEncoder
 from model import code
 
 MODE_RAW = 0
@@ -16,14 +15,11 @@ LEN_BYTES = 3
 
 
 def compress_stream(data):
-    enc = ArithEncoder()
-    code(enc, len(data), data)          # the model drives the encoder bit by bit
-    return enc.flush()
+    return code(len(data), data=data)           # model + arithmetic encoder
 
 
 def decompress_stream(stream, n):
-    dec = ArithDecoder(stream)
-    return code(dec, n)                 # same model, now driving the decoder
+    return code(n, stream=stream)               # same model + arithmetic decoder
 
 
 def pack(data):

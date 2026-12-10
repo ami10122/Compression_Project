@@ -22,16 +22,20 @@ Context mixing with a match model.
     each situation.
 
 The whole bit loop lives in one function, code(), used by BOTH the encoder
-and the decoder. Only the coder differs: the encoder's coder writes the known
-bit, the decoder's coder reads it. Because the model code is shared, the two
-sides cannot make different predictions. (Keeping the loop in one function,
-with the model state in local variables, is also what makes it fast enough
-in pure Python.)
+and the decoder. The only difference is one step: the encoder takes each bit
+from the input and writes it with the arithmetic coder, the decoder reads it
+from the compressed stream. Because the model code is shared, the two sides
+cannot make different predictions. (Keeping the loop in one function, with
+the model state in local variables and the arithmetic coder step written
+inline, is also what makes it fast enough in pure Python. The coder itself is
+explained in arith.py.)
 
 Everything that affects predictions is integer arithmetic. The stretch and
 squash tables are built once with floating point, the same way on both sides.
 """
 import math
+
+import arith
 
 PROB_ONE = 1 << 16                 # probabilities are 16-bit: p / 65536
 P_MIN, P_MAX = 32, PROB_ONE - 32
@@ -71,14 +75,19 @@ def _hash(ctx_int, order):
     return x >> (32 - HASH_BITS)
 
 
-def code(coder, n, data=None):
+def code(n, data=None, stream=None):
     """Run the model over n bytes.
 
-    Encoder: data is the input; coder.code(bit, p) writes each bit.
-    Decoder: data is None; coder.code(None, p) returns each bit,
-             and the reconstructed bytes are returned.
+    Encoder: code(n, data=input)    -> the compressed stream
+    Decoder: code(n, stream=stream) -> the n reconstructed bytes
     """
-    code_bit = coder.code
+    decoding = data is None
+    # arithmetic coder state (see arith.py)
+    x1, x2 = 0, arith.MASK32
+    out = bytearray()
+    if decoding:
+        x, sp = arith.start(stream)
+        slen = len(stream)
     ST, SQ, RT = STRETCH, SQUASH, RATE
     M = HASH_MASK
     lr, msh, lim_lo, lim_hi = MIX_LR, MIX_SHIFT, LIMIT_LO, LIMIT_HI   # settings as locals
@@ -113,9 +122,12 @@ def code(coder, n, data=None):
             i1 = b1 | c0
             i2 = (h2 + hc) & M
             i4 = (h4 + hc) & M
-            s1 = ST[P1[i1]]
-            s2 = ST[P2[i2]]
-            s4 = ST[P4[i4]]
+            p1 = P1[i1]                        # read each counter once
+            p2 = P2[i2]
+            p4 = P4[i4]
+            s1 = ST[p1]
+            s2 = ST[p2]
+            s4 = ST[p4]
             if mlen:
                 ebit = (mbyte >> shift) & 1        # the bit the match predicts
                 im = ((mlen if mlen < MATCH_LEN_CTX else MATCH_LEN_CTX) << 1) | ebit
@@ -123,7 +135,8 @@ def code(coder, n, data=None):
             else:
                 im = 0
                 w = W[c0]
-            sm = ST[PM[im]]
+            pm = PM[im]
+            sm = ST[pm]
             dot = (w[0] * s1 + w[1] * s2 + w[2] * s4 + w[3] * sm
                    + (w[4] << 8)) >> 16
             if dot > 2047:
@@ -132,8 +145,24 @@ def code(coder, n, data=None):
                 dot = -2047
             p = SQ[dot + 2047]
 
-            # ---- code the bit (write it, or read it)
-            bit = code_bit((byte >> shift) & 1, p)
+            # ---- code the bit: arithmetic coder step (arith.py), inline
+            xmid = x1 + ((x2 - x1) >> 16) * p
+            if decoding:
+                bit = 1 if x <= xmid else 0        # which part is x in?
+            else:
+                bit = (byte >> shift) & 1          # the known bit
+            if bit:
+                x2 = xmid
+            else:
+                x1 = xmid + 1
+            while not ((x1 ^ x2) & 0xFF000000):   # top byte settled
+                if decoding:
+                    x = ((x << 8) & 0xFFFFFFFF) | (stream[sp] if sp < slen else 0xFF)
+                    sp += 1
+                else:
+                    out.append(x2 >> 24)
+                x1 = (x1 << 8) & 0xFFFFFFFF
+                x2 = ((x2 << 8) & 0xFFFFFFFF) | 0xFF
 
             # ---- train the mixer: gradient step on the coding cost
             err = (((bit << 16) - p) * lr) >> 4
@@ -145,14 +174,14 @@ def code(coder, n, data=None):
 
             # ---- update each counter toward the bit
             t = 65535 if bit else 0
-            c = N1[i1]; P1[i1] += ((t - P1[i1]) * RT[c]) >> 16
+            c = N1[i1]; P1[i1] = p1 + (((t - p1) * RT[c]) >> 16)
             if c < lim_lo: N1[i1] = c + 1
-            c = N2[i2]; P2[i2] += ((t - P2[i2]) * RT[c]) >> 16
+            c = N2[i2]; P2[i2] = p2 + (((t - p2) * RT[c]) >> 16)
             if c < lim_hi: N2[i2] = c + 1
-            c = N4[i4]; P4[i4] += ((t - P4[i4]) * RT[c]) >> 16
+            c = N4[i4]; P4[i4] = p4 + (((t - p4) * RT[c]) >> 16)
             if c < lim_hi: N4[i4] = c + 1
             if mlen:
-                c = NM[im]; PM[im] += ((t - PM[im]) * RT[c]) >> 16
+                c = NM[im]; PM[im] = pm + (((t - pm) * RT[c]) >> 16)
                 if c < lim_lo: NM[im] = c + 1
                 if bit != ebit:                    # match broken inside this byte
                     mlen = 0
@@ -186,4 +215,4 @@ def code(coder, n, data=None):
             MT[hm] = cur
         if mlen:
             mbyte = buf[mptr]
-    return bytes(buf) if data is None else b""
+    return bytes(buf) if decoding else arith.finish(out, x1)
