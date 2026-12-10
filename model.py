@@ -52,7 +52,7 @@ SQUASH = [max(P_MIN, min(P_MAX, int(PROB_ONE / (1 + math.exp(-d / 256)))))
 RATE = [int(65536 / (n + 1.5)) for n in range(1024)]
 
 # ------------------------------------------------------------------ settings
-HASH_BITS = 20                     # slots per hashed table (orders 2+, match index)
+HASH_BITS = 18                     # slots per hashed table (orders 2+, match index)
 LIMIT_LO = 255                     # counter limit, orders 0-1 and match model
 LIMIT_HI = 127                     # counter limit, hashed orders (adapt faster)
 MIX_LR = 16                        # mixer learning rate (tuned on dev corpus)
