@@ -23,7 +23,6 @@ Only integer arithmetic is used, so encoder and decoder compute identical values
 """
 
 MASK32 = 0xFFFFFFFF
-TOP = 0xFF000000
 PAD = 0xFF                     # value of bytes read past the end of the stream
 
 

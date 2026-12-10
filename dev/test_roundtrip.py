@@ -6,6 +6,7 @@
 
     python dev/test_roundtrip.py          # full run
     python dev/test_roundtrip.py --quick  # fuzzing only
+    python dev/test_roundtrip.py --long   # extended fuzzing (~1500 more inputs, minutes)
 Not part of the submission.
 """
 import os
@@ -50,6 +51,48 @@ def fuzz_inputs(rng):
             yield (unit * (n // len(unit) + 1))[:n]
 
 
+def long_fuzz_inputs(rng):
+    """Harder structure: mutated text, noisy repeats, switches between data types."""
+    base = b"".join(bytes(rng.choices(b"abcdefghij klmnop", k=rng.randint(3, 12))) + b"\n"
+                    for _ in range(400))
+    for _ in range(1500):
+        n = rng.choice([1, 5, 6, 31, 200, 1000, 3000, 8000, 20000])
+        kind = rng.randrange(6)
+        if kind == 0:      # text with random byte errors
+            d = bytearray(base[:n])
+            for _ in range(rng.randint(0, 20)):
+                if d:
+                    d[rng.randrange(len(d))] = rng.randrange(256)
+            yield bytes(d)
+        elif kind == 1:    # a block repeated with occasional changes (match breaks)
+            block = bytes(rng.randrange(256) for _ in range(rng.randint(5, 300)))
+            d = bytearray()
+            while len(d) < n:
+                b = bytearray(block)
+                if rng.random() < 0.5 and b:
+                    b[rng.randrange(len(b))] ^= 1 << rng.randrange(8)
+                d += b
+            yield bytes(d[:n])
+        elif kind == 2:    # switches between text, zeros and random
+            d = bytearray()
+            while len(d) < n:
+                part = rng.randrange(3)
+                m = rng.randint(1, 500)
+                d += base[:m] if part == 0 else bytes(m) if part == 1 else \
+                    bytes(rng.randrange(256) for _ in range(m))
+            yield bytes(d[:n])
+        elif kind == 3:    # slowly varying numbers (like sensor data)
+            v, d = 128, bytearray()
+            for _ in range(n):
+                v = (v + rng.randint(-3, 3)) & 0xFF
+                d.append(v)
+            yield bytes(d)
+        elif kind == 4:    # very skewed byte distribution
+            yield bytes(0 if rng.random() < 0.98 else rng.randrange(256) for _ in range(n))
+        else:              # pure random
+            yield bytes(rng.randrange(256) for _ in range(n))
+
+
 def run_fuzz():
     rng = random.Random(2026)
     count = 0
@@ -59,6 +102,17 @@ def run_fuzz():
         assert len(enc) <= len(data) + 1, f"expanded by more than 1 byte, len={len(data)}"
         count += 1
     print(f"fuzz: {count} inputs OK")
+
+
+def run_long_fuzz():
+    rng = random.Random(4242)
+    count = 0
+    for data in long_fuzz_inputs(rng):
+        enc = encode(data)
+        assert decode(enc) == data, f"round trip failed, len={len(data)}"
+        assert len(enc) <= len(data) + 1, f"expanded by more than 1 byte, len={len(data)}"
+        count += 1
+    print(f"long fuzz: {count} inputs OK")
 
 
 def run_fresh_process(folder):
@@ -82,6 +136,8 @@ def run_fresh_process(folder):
 
 if __name__ == "__main__":
     run_fuzz()
-    if "--quick" not in sys.argv:
+    if "--long" in sys.argv:
+        run_long_fuzz()
+    elif "--quick" not in sys.argv:
         run_fresh_process(os.path.join(ROOT, "dev", "corpus"))
     print("ALL TESTS PASSED")

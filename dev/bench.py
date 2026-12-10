@@ -56,7 +56,7 @@ def main():
     if "--lengths" in sys.argv:
         order = ["Samp1.bin", "Samp2.bin", "Samp3.bin", "Samp4.bin"]
         if all(n in sizes for n in order):
-            with open(os.path.join(ROOT, "lengths.txt"), "w") as f:
+            with open(os.path.join(ROOT, "lengths.txt"), "w", newline="\n") as f:
                 f.write(",".join(str(sizes[n]) for n in order) + "\n")
             print("wrote lengths.txt")
         else:
