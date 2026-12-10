@@ -1,3 +1,9 @@
+"""Entry point called by the grader: encode(data) -> compressed bytes.
+
+All the work is in container.py (file format) and model.py (model + coder).
+The path line lets the helper modules be imported no matter which folder
+the grader runs from.
+"""
 import os
 import sys
 
