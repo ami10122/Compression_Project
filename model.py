@@ -1,17 +1,25 @@
 """The model: predicts each bit of the file from everything seen before it.
 
-Stage 2: context mixing.
+Context mixing with a match model.
 
-  * Six context models. Model k predicts the next bit from the last k bytes
+  * Context models. Model k predicts the next bit from the last k bytes
     (k = 0, 1, 2, 3, 4, 6) plus the bits already seen of the current byte.
     Each context has an adaptive counter: a probability that moves toward the
     bits it sees, fast at first (step ~ 1/(n + 1.5) after n bits) and slower
     later, but never slower than 1/(limit + 1.5).
-  * A mixer combines the six predictions into one: a weighted sum in the
+  * Match model (the LZ77 idea, lecture notes 3.4.1, used as a predictor).
+    At each byte boundary it looks up the last time the previous MATCH_MIN
+    bytes appeared, and checks how long the match really is. While the match
+    holds, it predicts that the byte which followed last time comes again.
+    Its confidence is learned per match length: a counter indexed by
+    (match length, predicted bit).
+  * A mixer combines all predictions into one: a weighted sum in the
     "stretch" domain st(p) = ln(p / (1 - p)), squashed back to a probability.
     The weights are learned online by gradient descent on the coding cost
     log2(1 / p(actual bit)), so models that predict well get more weight.
-    There is a separate weight vector for each partial-byte state c0.
+    The weight vector is chosen by the partial byte c0 and by whether a
+    match is active, so the mixer learns how much to trust each model in
+    each situation.
 
 The whole bit loop lives in one function, code(), used by BOTH the encoder
 and the decoder. Only the coder differs: the encoder's coder writes the known
@@ -40,16 +48,19 @@ SQUASH = [max(P_MIN, min(P_MAX, int(PROB_ONE / (1 + math.exp(-d / 256)))))
 RATE = [int(65536 / (n + 1.5)) for n in range(1024)]
 
 # ------------------------------------------------------------------ settings
-HASH_BITS = 20                     # slots per hashed model (orders 2, 3, 4, 6)
-LIMIT_LO = 255                     # counter limit, orders 0-1
+HASH_BITS = 20                     # slots per hashed table (orders 2+, match index)
+LIMIT_LO = 255                     # counter limit, orders 0-1 and match model
 LIMIT_HI = 127                     # counter limit, hashed orders (adapt faster)
-MIX_LR = 16                         # mixer learning rate (tuned on dev corpus)
+MIX_LR = 16                        # mixer learning rate (tuned on dev corpus)
 MIX_SHIFT = 14
 W_INIT = 10000                     # initial weight ~0.15 (16 fractional bits)
+MATCH_MIN = 5                      # bytes of context used to find a match
+MATCH_MAX = 64                     # match lengths are capped here
+MATCH_LEN_CTX = 31                 # length buckets for the match counter
 
 HASH_MASK = (1 << HASH_BITS) - 1
 C0_MUL = (0x9E3779B1 & HASH_MASK) | 1   # odd: distinct c0 -> distinct slots in a context
-N_IN = 7                                # 6 models + bias
+N_IN = 8                                # 6 context models + match + bias
 
 
 def _hash(ctx_int, order):
@@ -71,6 +82,8 @@ def code(coder, n, data=None):
     ST, SQ, RT = STRETCH, SQUASH, RATE
     M = HASH_MASK
     lr, msh, lim_lo, lim_hi = MIX_LR, MIX_SHIFT, LIMIT_LO, LIMIT_HI   # settings as locals
+    mmin, mmax = MATCH_MIN, MATCH_MAX
+    mmask = (1 << (8 * MATCH_MIN)) - 1
 
     # counters: probability tables and observation counts, one pair per model
     P0, N0 = [32768] * 256, [0] * 256              # order 0: index c0
@@ -80,11 +93,19 @@ def code(coder, n, data=None):
     P3, N3 = [32768] * S, [0] * S
     P4, N4 = [32768] * S, [0] * S
     P6, N6 = [32768] * S, [0] * S
-    W = [[W_INIT] * N_IN for _ in range(256)]       # mixer weights, one vector per c0
+    # match model: last position of each MATCH_MIN-byte context, and a counter
+    # per (length bucket, predicted bit)
+    MT = [0] * S
+    PM, NM = [32768] * (2 * (MATCH_LEN_CTX + 1)), [0] * (2 * (MATCH_LEN_CTX + 1))
+    # mixer weights: one vector per (match active?, c0)
+    W = [[W_INIT] * N_IN for _ in range(512)]
 
-    out = bytearray()
+    buf = bytearray()                              # all bytes so far (the output, when decoding)
     hist = 0                                       # last 8 bytes, packed
     b1 = h2 = h3 = h4 = h6 = 0                     # per-byte context bases
+    mlen = 0                                       # current match length (0 = no match)
+    mptr = 0                                       # position of the predicted byte in buf
+    mbyte = 0                                      # the predicted byte
 
     for pos in range(n):
         byte = data[pos] if data is not None else 0
@@ -103,9 +124,16 @@ def code(coder, n, data=None):
             s3 = ST[P3[i3]]
             s4 = ST[P4[i4]]
             s6 = ST[P6[i6]]
-            w = W[c0]
-            dot = (w[0] * s0 + w[1] * s1 + w[2] * s2 + w[3] * s3
-                   + w[4] * s4 + w[5] * s6 + (w[6] << 8)) >> 16
+            if mlen:
+                ebit = (mbyte >> shift) & 1        # the bit the match predicts
+                im = ((mlen if mlen < MATCH_LEN_CTX else MATCH_LEN_CTX) << 1) | ebit
+                w = W[256 | c0]
+            else:
+                im = 0
+                w = W[c0]
+            sm = ST[PM[im]]
+            dot = (w[0] * s0 + w[1] * s1 + w[2] * s2 + w[3] * s3 + w[4] * s4
+                   + w[5] * s6 + w[6] * sm + (w[7] << 8)) >> 16
             if dot > 2047:
                 dot = 2047
             elif dot < -2047:
@@ -123,7 +151,8 @@ def code(coder, n, data=None):
             w[3] += (s3 * err) >> msh
             w[4] += (s4 * err) >> msh
             w[5] += (s6 * err) >> msh
-            w[6] += (err << 8) >> msh
+            w[6] += (sm * err) >> msh
+            w[7] += (err << 8) >> msh
 
             # ---- update each counter toward the bit
             t = 65535 if bit else 0
@@ -139,17 +168,41 @@ def code(coder, n, data=None):
             if c < lim_hi: N4[i4] = c + 1
             c = N6[i6]; P6[i6] += ((t - P6[i6]) * RT[c]) >> 16
             if c < lim_hi: N6[i6] = c + 1
+            if mlen:
+                c = NM[im]; PM[im] += ((t - PM[im]) * RT[c]) >> 16
+                if c < lim_lo: NM[im] = c + 1
+                if bit != ebit:                    # match broken inside this byte
+                    mlen = 0
 
             c0 = (c0 << 1) | bit
 
-        # ---- byte done: new contexts for the next byte
+        # ---- byte done
         byte = c0 & 0xFF
-        if data is None:
-            out.append(byte)
+        buf.append(byte)
         hist = ((hist << 8) | byte) & 0xFFFFFFFFFFFFFFFF
         b1 = byte << 8
         h2 = _hash(hist & 0xFFFF, 2)
         h3 = _hash(hist & 0xFFFFFF, 3)
         h4 = _hash(hist & 0xFFFFFFFF, 4)
         h6 = _hash(hist & 0xFFFFFFFFFFFF, 6)
-    return bytes(out)
+
+        # ---- match model: extend the match, or look for a new one
+        cur = pos + 1                              # length of buf = index of the next byte
+        if mlen:                                   # the whole byte matched
+            mptr += 1
+            if mlen < mmax:
+                mlen += 1
+        if cur >= mmin:
+            hm = _hash(hist & mmask, 100 + mmin)
+            if not mlen:
+                cand = MT[hm]                      # where this context was seen last time
+                if cand:
+                    k = 0                          # verify: count matching bytes backwards
+                    while k < mmax and k < cand and buf[cand - 1 - k] == buf[cur - 1 - k]:
+                        k += 1
+                    if k >= mmin:
+                        mlen, mptr = k, cand
+            MT[hm] = cur
+        if mlen:
+            mbyte = buf[mptr]
+    return bytes(buf) if data is None else b""
