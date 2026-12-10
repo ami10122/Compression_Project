@@ -8,7 +8,7 @@ so no input grows by more than one byte. Input length is at most 2^20,
 which fits in 3 bytes (21 bits needed).
 """
 from arith import ArithDecoder, ArithEncoder
-from model import Predictor
+from model import code
 
 MODE_RAW = 0
 MODE_CM = 1
@@ -17,27 +17,13 @@ LEN_BYTES = 3
 
 def compress_stream(data):
     enc = ArithEncoder()
-    pr = Predictor()
-    for byte in data:
-        for i in range(7, -1, -1):          # most significant bit first
-            bit = (byte >> i) & 1
-            enc.encode(bit, pr.p())
-            pr.update(bit)
+    code(enc, len(data), data)          # the model drives the encoder bit by bit
     return enc.flush()
 
 
 def decompress_stream(stream, n):
     dec = ArithDecoder(stream)
-    pr = Predictor()
-    out = bytearray()
-    for _ in range(n):
-        byte = 0
-        for _ in range(8):
-            bit = dec.decode(pr.p())        # same prediction the encoder used
-            pr.update(bit)
-            byte = (byte << 1) | bit
-        out.append(byte)
-    return bytes(out)
+    return code(dec, n)                 # same model, now driving the decoder
 
 
 def pack(data):

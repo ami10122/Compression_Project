@@ -21,7 +21,8 @@ class ArithEncoder:
         self.x2 = MASK32     # high end of the interval (inclusive)
         self.out = bytearray()
 
-    def encode(self, bit, p):
+    def code(self, bit, p):
+        """Encode one bit with P(bit == 1) = p / 65536. Returns the bit."""
         x1, x2 = self.x1, self.x2
         xmid = x1 + ((x2 - x1) >> PROB_BITS) * p   # x1 <= xmid < x2
         if bit:
@@ -33,6 +34,7 @@ class ArithEncoder:
             x1 = (x1 << 8) & MASK32
             x2 = ((x2 << 8) & MASK32) | 0xFF
         self.x1, self.x2 = x1, x2
+        return bit
 
     def flush(self):
         # One byte is enough: the decoder pads with 0xFF bytes, and
@@ -62,7 +64,9 @@ class ArithDecoder:
             return b
         return 0xFF            # padding, matches what flush() dropped
 
-    def decode(self, p):
+    def code(self, _bit, p):
+        """Decode one bit with P(bit == 1) = p / 65536. Same signature as
+        the encoder's code(), so the model loop can call either one."""
         x1, x2 = self.x1, self.x2
         xmid = x1 + ((x2 - x1) >> PROB_BITS) * p
         if self.x <= xmid:
