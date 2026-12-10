@@ -54,7 +54,7 @@ RATE = [int(65536 / (n + 1.5)) for n in range(1024)]
 # ------------------------------------------------------------------ settings
 HASH_BITS = 20                     # slots per hashed table (orders 2+, match index)
 LIMIT_LO = 255                     # counter limit, orders 0-1 and match model
-LIMIT_HI = 127                     # counter limit, hashed orders (adapt faster)
+FIXED_SHIFT = 4                    # hashed orders: fixed step 1/16 (no observation count)
 MIX_LR = 16                        # mixer learning rate (tuned on dev corpus)
 MIX_SHIFT = 14
 W_INIT = 10000                     # initial weight ~0.15 (16 fractional bits)
@@ -90,15 +90,15 @@ def code(n, data=None, stream=None):
         slen = len(stream)
     ST, SQ, RT = STRETCH, SQUASH, RATE
     M = HASH_MASK
-    lr, msh, lim_lo, lim_hi = MIX_LR, MIX_SHIFT, LIMIT_LO, LIMIT_HI   # settings as locals
+    lr, msh, lim_lo, fsh = MIX_LR, MIX_SHIFT, LIMIT_LO, FIXED_SHIFT   # settings as locals
     mmin, mmax = MATCH_MIN, MATCH_MAX
     mmask = (1 << (8 * MATCH_MIN)) - 1
 
     # counters: probability tables and observation counts, one pair per model
     P1, N1 = [32768] * 65536, [0] * 65536          # order 1: (prev byte, c0)
     S = 1 << HASH_BITS
-    P2, N2 = [32768] * S, [0] * S                  # orders 2, 4: hashed
-    P4, N4 = [32768] * S, [0] * S
+    P2 = [32768] * S                               # orders 2, 4: hashed, fixed-rate
+    P4 = [32768] * S
     # match model: last position of each MATCH_MIN-byte context, and a counter
     # per (length bucket, predicted bit)
     MT = [0] * S
@@ -176,10 +176,8 @@ def code(n, data=None, stream=None):
             t = 65535 if bit else 0
             c = N1[i1]; P1[i1] = p1 + (((t - p1) * RT[c]) >> 16)
             if c < lim_lo: N1[i1] = c + 1
-            c = N2[i2]; P2[i2] = p2 + (((t - p2) * RT[c]) >> 16)
-            if c < lim_hi: N2[i2] = c + 1
-            c = N4[i4]; P4[i4] = p4 + (((t - p4) * RT[c]) >> 16)
-            if c < lim_hi: N4[i4] = c + 1
+            P2[i2] = p2 + ((t - p2) >> fsh)
+            P4[i4] = p4 + ((t - p4) >> fsh)
             if mlen:
                 c = NM[im]; PM[im] = pm + (((t - pm) * RT[c]) >> 16)
                 if c < lim_lo: NM[im] = c + 1
