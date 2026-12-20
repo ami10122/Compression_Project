@@ -18,7 +18,6 @@ import hashlib
 import math
 import os
 import sys
-from fractions import Fraction
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)

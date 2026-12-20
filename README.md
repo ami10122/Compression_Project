@@ -2,9 +2,17 @@
 
 Lossless compressor for the Elements of Information Theory course (HUJI, 2026-27).
 
-- `docs/ARCHITECTURE.md` - design (Hebrew)
+- `docs/EXPLANATION_he.md` / `docs/EXPLANATION_en.md` - how the compressor works (Hebrew / English)
+- `docs/ARCHITECTURE.md` - design log and results (Hebrew)
 - `docs/compression_project_guidelines.pdf` - assignment
 - `docs/lecture_notes.pdf` - course lecture notes
+
+## Requirements
+
+Python 3.8 or newer (tested on 3.8 and 3.13 on Windows, 3.11-3.13 on Linux).
+Standard library only: the submission files import just `os`, `sys` and `math`.
+The `dev/` tools also use only the standard library (Pillow is optional, used by
+`make_corpus.py` for two image files when present).
 
 ## Usage
 
