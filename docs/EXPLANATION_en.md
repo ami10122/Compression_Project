@@ -160,6 +160,7 @@ first. The variable `c0` holds a 1 followed by the bits seen so far: 1 before th
 It tells each model where in the byte it is and what has been seen.
 
 **Tables.**
+
 - Order 1: a direct table of 65,536 entries, indexed by (previous byte, `c0`).
 - Orders 2 and 4: too many contexts for a direct table, so the context is **hashed** into a table
   of 2²⁰ entries. Sometimes two contexts land in the same slot (a collision). That only weakens
